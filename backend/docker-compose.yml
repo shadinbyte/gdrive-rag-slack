@@ -1,0 +1,43 @@
+services:
+    backend:
+        build:
+            context: .
+            dockerfile: Dockerfile
+        ports:
+            - "8000:8000"
+        env_file:
+            - .env
+        volumes:
+            - chroma_data:/app/chroma_data
+            - ./service-account.json:/app/service-account.json:ro
+        depends_on:
+            redis:
+                condition: service_healthy
+        restart: unless-stopped
+        environment:
+            # REDIS_PASSWORD comes from .env (docker compose substitutes it into
+            # this string when parsing this file - keep .env in the same
+            # directory as this docker-compose.yml).
+            - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+            - CHROMA_PERSIST_DIR=/app/chroma_data
+
+    redis:
+        image: redis:8-alpine
+        volumes:
+            - redis_data:/data
+        restart: unless-stopped
+        # requirepass closes the no-auth gap noted in the audit: this Redis
+        # instance holds conversation checkpoints, Slack dedup keys, Drive sync
+        # cursors, and rate-limit counters, all of which are readable/writable
+        # by anyone who can reach the port without this.
+        command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+        healthcheck:
+            test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "--no-auth-warning", "ping"]
+            interval: 5s
+            timeout: 3s
+            retries: 10
+            start_period: 5s
+
+volumes:
+    chroma_data:
+    redis_data:

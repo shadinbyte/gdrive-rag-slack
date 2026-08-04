@@ -1,0 +1,11 @@
+# Keep the build context small - only pyproject.toml, uv.lock and app/ are
+# COPYied, but everything here would otherwise be shipped to the daemon.
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+chroma_data/
+logs/
+*.egg-info/
