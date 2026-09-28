@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    # redis:8-alpine bundles RediSearch/RedisJSON in core (Redis 8 merged the
+    # former Redis Stack modules into open source Redis - verified against
+    # Redis's own 8.0 release notes). This matters here because
+    # test_scheduler.py's RedisJobStore test and, in production, graph.py's
+    # RedisSaver both need it - a plain `redis:alpine` (Redis <8) would make
+    # the checkpointer silently fall back to MemorySaver, exactly the failure
+    # mode documented in IMPLEMENTATION_STATUS.md (bug #2).
+    services:
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      # Dummy values so app.config.get_settings() (evaluated at import time
+      # in several modules) doesn't fail during collection - mirrors
+      # backend/tests/conftest.py, which sets the same defaults for local runs.
+      OPENROUTER_API_KEY: test-key
+      SLACK_SIGNING_SECRET: test-secret
+      SLACK_BOT_TOKEN: xoxb-test
+      GOOGLE_SERVICE_ACCOUNT_JSON: /tmp/does-not-exist.json
+      REDIS_URL: redis://localhost:6379
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        # --frozen fails the build if pyproject.toml and uv.lock have drifted,
+        # catching doc/dependency mismatch before it reaches production.
+        run: uv sync --frozen --group dev
+
+      - name: Lint (ruff)
+        run: uv run ruff check app/ tests/ scripts/
+
+      - name: Type check (mypy)
+        run: uv run mypy app/
+
+      - name: Wait for Redis
+        run: |
+          for i in $(seq 1 20); do
+            uv run python -c "import redis; redis.Redis.from_url('redis://localhost:6379').ping()" && break
+            sleep 1
+          done
+
+      - name: Test (pytest)
+        run: uv run pytest tests/ -v
