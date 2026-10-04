@@ -7,7 +7,6 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
-from app.config import get_settings
 from app.core.rate_limit import rate_limit
 from app.modules.chat.retrieval import retrieve
 from app.modules.chat.schemas import (
@@ -23,7 +22,7 @@ from app.modules.chat.service import run_query
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-_query_rate_limit = rate_limit("query", get_settings().rate_limit_query_per_minute)
+_query_rate_limit = rate_limit("query", lambda s: s.rate_limit_query_per_minute)
 
 
 @router.post("/retrieve", response_model=RetrieveResponse, dependencies=[Depends(_query_rate_limit)])
@@ -61,7 +60,7 @@ async def retrieve_endpoint(body: RetrieveRequest) -> RetrieveResponse:
     )
 
 
-# Full Query (Phase 3) – LangGraph
+# Full query: LangGraph pipeline
 
 
 @router.post("/query", response_model=QueryResponse, dependencies=[Depends(_query_rate_limit)])
@@ -106,6 +105,3 @@ async def query_endpoint(body: QueryRequest) -> QueryResponse:
         error=result.get("error"),
         retrieval_meta=result.get("retrieval_meta") or {},
     )
-
-
-# Slack (Phase 4)
