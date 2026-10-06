@@ -22,6 +22,10 @@ from app.knowledge_store import KnowledgeStore, get_knowledge_store
 logger = logging.getLogger(__name__)
 
 
+class RerankError(Exception):
+    """Rerank call failed or returned nothing usable."""
+
+
 @dataclass
 class RetrievalResult:
     """Final retrieval output ready for generation or escalation."""
@@ -152,17 +156,12 @@ class HybridRetriever:
         top_n: int,
     ) -> list[NodeWithScore]:
         """
-        Call Voyage Rerank 2.5 through OpenRouter.
-        Returns candidates sorted by relevance_score (highest first).
+        Call Voyage Rerank 2.5 through OpenRouter and return candidates sorted
+        by relevance_score. Raises RerankError on any failure; the caller
+        decides the fallback.
 
-        top_n is passed explicitly by the caller rather than read from
-        self.rerank_top_n. Reading shared instance state here used to create
-        a race under concurrent requests (two overlapping retrieve() calls
-        with different top_k could stomp each other's rerank top_n between
-        the retrieval I/O and this call). Passing it as a parameter makes
-        each call self-contained and safe under threadpool concurrency,
-        matching the fix already applied for the model-choice bug in
-        graph.py (GraphState.model_override instead of mutating Settings).
+        top_n is a parameter, never read from self, so concurrent calls with
+        different values cannot interfere.
         """
         if not candidates:
             return []
@@ -171,53 +170,40 @@ class HybridRetriever:
             self._truncate_text(nws.node.get_content(), self.max_rerank_tokens)
             for nws in candidates
         ]
-
-        # OpenRouter exposes Voyage rerank under the model name
-        # Endpoint follows OpenAI-compatible style where possible; Voyage native is /v1/rerank
-        # We use the direct Voyage-compatible path via OpenRouter when available,
-        # falling back to a simple score passthrough if the call fails.
-        url = "https://openrouter.ai/api/v1/rerank"
-        headers = {
-            "Authorization": f"Bearer {self.settings.openrouter_api_key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/gdrive-rag-slack",
-            "X-Title": "gdrive-rag-slack",
-        }
         payload = {
-            "model": self.settings.rerank_model,  # voyageai/rerank-2.5
+            "model": self.settings.rerank_model,
             "query": query,
             "documents": documents,
             "top_n": min(top_n, len(documents)),
         }
+        headers = {
+            "Authorization": f"Bearer {self.settings.openrouter_api_key}",
+            "HTTP-Referer": "https://github.com/gdrive-rag-slack",
+            "X-Title": "gdrive-rag-slack",
+        }
 
         try:
             with httpx.Client(timeout=30.0) as client:
-                resp = client.post(url, json=payload, headers=headers)
+                resp = client.post(
+                    f"{self.settings.openrouter_base_url}/rerank", json=payload, headers=headers
+                )
                 resp.raise_for_status()
                 data = resp.json()
         except Exception as e:
-            logger.warning(
-                "Rerank call failed (%s). Falling back to RRF order.", e
-            )
-            return candidates[:top_n]
+            raise RerankError(str(e)) from e
 
         # Expected shape: {"results": [{"index": int, "relevance_score": float}, ...]}
         results = data.get("results") or data.get("data") or []
-        if not results:
-            logger.warning("Empty rerank response, falling back to RRF order")
-            return candidates[:top_n]
-
         reranked: list[NodeWithScore] = []
         for item in results:
             idx = item.get("index")
-            score = float(item.get("relevance_score") or item.get("score") or 0.0)
             if idx is None or idx >= len(candidates):
                 continue
-            nws = candidates[idx]
-            # Attach the Voyage relevance score
-            reranked.append(NodeWithScore(node=nws.node, score=score))
+            score = float(item.get("relevance_score") or item.get("score") or 0.0)
+            reranked.append(NodeWithScore(node=candidates[idx].node, score=score))
+        if not reranked:
+            raise RerankError("empty rerank response")
 
-        # Sort just in case
         reranked.sort(key=lambda x: x.score or 0.0, reverse=True)
         return reranked
 
@@ -257,11 +243,18 @@ class HybridRetriever:
         candidates = fused[:30]
 
         # 4 + 5. Truncate + Rerank
-        reranked = self._rerank(query, candidates, effective_top_n)
+        rerank_failed = False
+        try:
+            reranked = self._rerank(query, candidates, effective_top_n)
+        except RerankError as e:
+            # RRF scores are not relevance scores, so confidence is zeroed and
+            # the failure is flagged for the graph to report as an error.
+            logger.warning("Rerank failed (%s). Falling back to RRF order.", e)
+            rerank_failed = True
+            reranked = candidates[:effective_top_n]
 
-        # 6. Confidence
-        top_score = float(reranked[0].score or 0.0) if reranked else 0.0
-        # Voyage returns 0-1 relevance_score
+        # 6. Confidence (Voyage relevance_score is 0-1)
+        top_score = 0.0 if rerank_failed or not reranked else float(reranked[0].score or 0.0)
         confidence = top_score * 100.0
 
         return RetrievalResult(
@@ -274,6 +267,7 @@ class HybridRetriever:
                 "vector_count": len(vector_results),
                 "fused_count": len(fused),
                 "reranked_count": len(reranked),
+                "rerank_failed": rerank_failed,
             },
         )
 
