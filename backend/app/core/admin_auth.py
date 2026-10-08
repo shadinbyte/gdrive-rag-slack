@@ -1,4 +1,4 @@
-"""Admin authentication for privileged endpoints (Phase 6).
+"""Admin authentication for privileged endpoints.
 
 A single shared API key rather than a user model: this backend has no
 concept of individual accounts, and every caller of /index, /reset,

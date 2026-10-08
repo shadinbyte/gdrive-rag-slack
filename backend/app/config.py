@@ -108,13 +108,13 @@ class Settings(BaseSettings):
         description='Optional JSON mapping team tags to real Slack mentions, '
         'e.g. {"@hr-team": "<!subteam^S0123ABC>"}. Falls back to the plain tag if unset.',
     )
+    escalation_default_tag: str = Field(
+        default="@support-team",
+        description="Team tag used for every escalation. Mapped through ESCALATION_MENTIONS_JSON.",
+    )
 
     # Redis
     redis_url: str = Field(default="redis://redis:6379")
-
-    # LangSmith
-    langsmith_api_key: str = Field(default="")
-    langsmith_project: str = Field(default="gdrive-rag-slack")
 
     # App settings
     confidence_threshold: float = Field(default=65.0)
@@ -147,17 +147,17 @@ class Settings(BaseSettings):
     rate_limit_admin_per_minute: int = Field(
         default=10, description="Per-client-IP limit for /index, /reset, /drive/watch/start, /drive/sync"
     )
+    trusted_proxy_hops: int = Field(
+        default=0,
+        description="Number of reverse proxies in front of the app that append to X-Forwarded-For. "
+        "0 uses the socket peer address. Set 1 behind a single Caddy/Nginx.",
+    )
     rate_limit_slack_per_minute: int = Field(
         default=120,
         description="Per-client-IP limit for /slack/events. Generous: legitimate Slack retry "
         "storms shouldn't get blocked, this is defense-in-depth against abuse, not a throttle "
         "on normal usage.",
     )
-
-    # Server
-    host: str = Field(default="0.0.0.0")
-    port: int = Field(default=8000)
-    debug: bool = Field(default=False)
 
 
 @lru_cache
