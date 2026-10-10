@@ -22,7 +22,7 @@ from app.modules.documents.sync import sync_changes
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-_admin_rate_limit = rate_limit("admin", get_settings().rate_limit_admin_per_minute)
+_admin_rate_limit = rate_limit("admin", lambda s: s.rate_limit_admin_per_minute)
 
 
 @router.post(

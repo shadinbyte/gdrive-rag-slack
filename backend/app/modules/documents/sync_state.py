@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 CHANNEL_KEY = "drive:sync:channel"        # JSON: {id, resource_id, expiration_ms}
 PAGE_TOKEN_KEY = "drive:sync:page_token"  # changes.list() cursor
 LAST_SYNC_KEY = "drive:sync:last_sync"    # JSON: last sync outcome, for /health/last-sync
+RETRY_KEY = "drive:sync:retry"            # set: file ids whose last re-index failed
 
 
 def record_last_sync(**fields: Any) -> None:

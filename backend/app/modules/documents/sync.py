@@ -16,7 +16,7 @@ from app.core.redis_client import get_redis_client
 from app.knowledge_store import KnowledgeStore
 from app.modules.documents import ingest
 from app.modules.documents.drive_client import FOLDER_MIME_TYPE, DriveClient
-from app.modules.documents.sync_state import PAGE_TOKEN_KEY, record_last_sync
+from app.modules.documents.sync_state import PAGE_TOKEN_KEY, RETRY_KEY, record_last_sync
 
 logger = logging.getLogger(__name__)
 
@@ -29,11 +29,16 @@ def sync_changes(client: DriveClient, store: KnowledgeStore) -> dict[str, Any]:
     needed and just processes whatever accumulated since then.
 
     Cost note: only skips reindexing when Drive's own modifiedTime is
-    unchanged (see get_indexed_modified_time) - this reliably catches
+    unchanged (see KnowledgeStore.indexed_modified_time) - this reliably catches
     pure permission/sharing/star changes (documented not to bump
     modifiedTime), but Google doesn't precisely document whether a bare
     rename bumps modifiedTime, so treat this as a partial optimization,
     not a guarantee against every non-content churn case.
+
+    Failure handling: the new cursor is saved only after every change has
+    been applied. Files that fail to re-index go into a Redis retry set and
+    are forced through on the next run, so one bad file never blocks the
+    cursor and is never silently dropped.
     """
     settings = get_settings()
     r = get_redis_client()
@@ -44,9 +49,11 @@ def sync_changes(client: DriveClient, store: KnowledgeStore) -> dict[str, Any]:
         page_token = client.get_start_page_token()
 
     folder_ids = client.list_folder_ids()
-    updated_file_ids: set[str] = set()
+    retry_file_ids: set[str] = set(r.smembers(RETRY_KEY))  # type: ignore[arg-type]
+    updated_file_ids: set[str] = set(retry_file_ids)
     removed_file_ids: set[str] = set()
     change_modified_times: dict[str, str] = {}
+    new_start_page_token: str | None = None
 
     try:
         while page_token:
@@ -72,6 +79,7 @@ def sync_changes(client: DriveClient, store: KnowledgeStore) -> dict[str, Any]:
                     # Hard deletes often omit `file` entirely, so there are no
                     # parents to check - always attempt the delete; it's a no-op
                     # if we never indexed this file.
+                    updated_file_ids.discard(file_id)
                     removed_file_ids.add(file_id)
                     continue
 
@@ -98,16 +106,9 @@ def sync_changes(client: DriveClient, store: KnowledgeStore) -> dict[str, Any]:
                 else:
                     removed_file_ids.add(file_id)
 
-            next_page_token = result.get("nextPageToken")
-            new_start_page_token = result.get("newStartPageToken")
-
-            if next_page_token:
-                page_token = next_page_token
-            elif new_start_page_token:
-                r.set(PAGE_TOKEN_KEY, new_start_page_token)
-                page_token = None
-            else:
-                page_token = None
+            page_token = result.get("nextPageToken")
+            if not page_token:
+                new_start_page_token = result.get("newStartPageToken")
     except Exception as e:
         logger.exception("changes.list failed during sync")
         record_last_sync(status="error", error=str(e))
@@ -117,11 +118,18 @@ def sync_changes(client: DriveClient, store: KnowledgeStore) -> dict[str, Any]:
         store.delete_file(file_id)
 
     reindex_errors: list[str] = []
+    failed_file_ids: set[str] = set()
     skipped_unchanged: list[str] = []
     for file_id in updated_file_ids:
         new_modified_time = change_modified_times.get(file_id)
         indexed_modified_time = store.indexed_modified_time(file_id) if new_modified_time else None
-        if new_modified_time and indexed_modified_time and new_modified_time == indexed_modified_time:
+        is_retry = file_id in retry_file_ids
+        if (
+            not is_retry
+            and new_modified_time
+            and indexed_modified_time
+            and new_modified_time == indexed_modified_time
+        ):
             # Drive reported no modifiedTime change - most likely a
             # metadata-only event (permission/sharing change, star, etc,
             # which are documented not to bump modifiedTime). Not
@@ -132,20 +140,28 @@ def sync_changes(client: DriveClient, store: KnowledgeStore) -> dict[str, Any]:
             skipped_unchanged.append(file_id)
             continue
         try:
-            store.delete_file(file_id)
             documents = ingest.load_documents(client, file_ids=[file_id])
-            nodes = ingest.chunk_documents(documents)
-            store.add_nodes(nodes)
+            store.replace_file(file_id, ingest.chunk_documents(documents))
         except Exception as e:
             logger.exception("Failed to reindex changed file %s", file_id)
             reindex_errors.append(f"{file_id}: {e}")
+            failed_file_ids.add(file_id)
+
+    pipe = r.pipeline()
+    pipe.delete(RETRY_KEY)
+    if failed_file_ids:
+        pipe.sadd(RETRY_KEY, *failed_file_ids)
+    if new_start_page_token:
+        pipe.set(PAGE_TOKEN_KEY, new_start_page_token)
+    pipe.execute()
 
     summary = {
         "changed_count": len(updated_file_ids) + len(removed_file_ids),
-        "files_updated": sorted(set(updated_file_ids) - set(skipped_unchanged)),
+        "files_updated": sorted(updated_file_ids - set(skipped_unchanged) - failed_file_ids),
         "files_removed": sorted(removed_file_ids),
         "skipped_unchanged": sorted(skipped_unchanged),
         "errors": reindex_errors,
+        "retry_pending": sorted(failed_file_ids),
     }
     record_last_sync(status="ok" if not reindex_errors else "partial", **summary)
     return summary

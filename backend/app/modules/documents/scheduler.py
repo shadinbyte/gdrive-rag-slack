@@ -1,4 +1,4 @@
-"""APScheduler jobs for Drive watch renewal and debounced incremental sync (Phase 5).
+"""APScheduler jobs for Drive watch renewal and debounced incremental sync.
 
 Uses BackgroundScheduler (thread-based), not AsyncIOScheduler: everything
 these jobs do (Drive API calls, Chroma writes, embedding calls) is blocking
@@ -24,7 +24,6 @@ from app.modules.documents.drive_client import get_drive_client
 from app.modules.documents.sync import sync_changes
 
 logger = logging.getLogger(__name__)
-settings = get_settings()
 
 WATCH_RENEWAL_JOB_ID = "drive_watch_renewal"
 DEBOUNCED_SYNC_JOB_ID = "drive_debounced_sync"
@@ -62,6 +61,7 @@ def get_scheduler() -> BackgroundScheduler:
     for the same job id raises ConflictingIdError.
     """
     global _scheduler
+    settings = get_settings()
     if _scheduler is None:
         scheduler_kwargs: dict = {"timezone": "UTC"}
         if settings.scheduler_use_redis_jobstore:
@@ -92,6 +92,7 @@ def _run_incremental_sync() -> None:
 
 
 def _check_watch_renewal() -> None:
+    settings = get_settings()
     try:
         renewed = get_drive_client().renew_watch_if_needed(
             webhook_url=settings.drive_webhook_url,
@@ -116,7 +117,8 @@ def schedule_debounced_sync(delay_seconds: int | None = None) -> bool:
     original call. Returns True if this call scheduled a new run, False if
     a debounce window was already open.
     """
-    delay_seconds = delay_seconds if delay_seconds is not None else settings.drive_sync_debounce_seconds
+    if delay_seconds is None:
+        delay_seconds = get_settings().drive_sync_debounce_seconds
     scheduler = get_scheduler()
     run_at = datetime.now(UTC) + timedelta(seconds=delay_seconds)
     try:
@@ -137,10 +139,11 @@ def start() -> None:
     scheduler = get_scheduler()  # already running by the time this returns
     if scheduler.get_job(WATCH_RENEWAL_JOB_ID) is not None:
         return
+    hours = get_settings().drive_watch_renewal_check_interval_hours
     scheduler.add_job(
         _check_watch_renewal,
         trigger="interval",
-        hours=settings.drive_watch_renewal_check_interval_hours,
+        hours=hours,
         id=WATCH_RENEWAL_JOB_ID,
         replace_existing=True,
         next_run_time=datetime.now(UTC),  # also check once immediately on boot
@@ -150,10 +153,7 @@ def start() -> None:
     # raises SchedulerAlreadyRunningError, which crashed FastAPI's lifespan on
     # every boot with DRIVE_WEBHOOK_URL set (reproduced in the docker compose
     # stack: crash-loop until this line was removed).
-    logger.info(
-        "APScheduler started (watch renewal check every %sh)",
-        settings.drive_watch_renewal_check_interval_hours,
-    )
+    logger.info("APScheduler started (watch renewal check every %sh)", hours)
 
 
 def shutdown() -> None:
