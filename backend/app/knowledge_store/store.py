@@ -152,6 +152,24 @@ class KnowledgeStore:
             self.bm25.invalidate()
         return len(ids)
 
+    def replace_file(self, drive_file_id: str, nodes: list[TextNode]) -> int:
+        """
+        Swap one file's chunks: insert the new ones first, then delete the old
+        ones by id. If the insert fails the old chunks stay searchable, and
+        there is no window where the file is missing from answers.
+        """
+        collection = self._get_collection_if_exists()
+        old_ids: list[str] = []
+        if collection is not None:
+            old_ids = collection.get(where={"drive_file_id": drive_file_id}).get("ids", [])
+
+        self.add_nodes(nodes)
+
+        if old_ids:
+            self._get_or_create_collection().delete(ids=old_ids)
+            self.bm25.invalidate()
+        return len(nodes)
+
     def reset(self) -> None:
         """Drop every chunk. Idempotent: a fresh deployment has nothing to delete."""
         self._recreate_collection()
