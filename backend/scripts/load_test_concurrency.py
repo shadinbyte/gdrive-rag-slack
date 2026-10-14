@@ -2,7 +2,7 @@
 Concurrency load test: proves the run_in_threadpool fix in /query actually
 prevents one slow request from blocking others on the same event loop.
 
-Standalone version of tests/test_concurrency.py for manual runs with a
+Standalone version of tests/chat/test_routes.py for manual runs with a
 configurable request count/delay - not part of the pytest suite.
 
 Usage:

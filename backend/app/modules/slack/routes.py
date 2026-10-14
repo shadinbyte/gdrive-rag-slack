@@ -9,7 +9,6 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
-from app.config import get_settings
 from app.core.rate_limit import rate_limit
 from app.modules.slack import service
 from app.modules.slack.signature import verify_request
@@ -17,7 +16,7 @@ from app.modules.slack.signature import verify_request
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-_slack_rate_limit = rate_limit("slack", get_settings().rate_limit_slack_per_minute)
+_slack_rate_limit = rate_limit("slack", lambda s: s.rate_limit_slack_per_minute)
 
 
 @router.post("/slack/events", dependencies=[Depends(_slack_rate_limit)])

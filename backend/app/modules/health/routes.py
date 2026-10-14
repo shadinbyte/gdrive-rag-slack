@@ -7,14 +7,14 @@ from typing import Any
 from fastapi import APIRouter
 
 from app.knowledge_store import get_knowledge_store
-from app.modules.documents.sync_state import get_last_sync_status
+from app.modules.documents import get_last_sync_status
 
 router = APIRouter()
 
 
 @router.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "phase": "0-6", "stack": "2026-08"}
+    return {"status": "ok"}
 
 
 @router.get("/health/collection")

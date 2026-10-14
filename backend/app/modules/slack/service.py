@@ -1,4 +1,4 @@
-"""Slack Events API integration (Phase 4).
+"""Slack Events API integration.
 
 Flow:
   Slack -> POST /slack/events -> verify signature -> ack in <3s
@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from functools import lru_cache
 from typing import Any
 
 from slack_sdk import WebClient
@@ -23,7 +24,6 @@ from app.core.redis_client import get_redis_client
 from app.modules.chat.service import run_query
 
 logger = logging.getLogger(__name__)
-settings = get_settings()
 
 # Slack retries a delivery if we don't return within ~3s, and again for the
 # next couple of failures. Event types we actually act on; everything else
@@ -43,7 +43,7 @@ _slack_client: WebClient | None = None
 def get_slack_client() -> WebClient:
     global _slack_client
     if _slack_client is None:
-        _slack_client = WebClient(token=settings.slack_bot_token)
+        _slack_client = WebClient(token=get_settings().slack_bot_token)
     return _slack_client
 
 
@@ -57,7 +57,7 @@ def get_bot_user_id() -> str | None:
 def resolve_bot_identity() -> None:
     """Look up our own Slack user id once at startup, so @mentions can be stripped."""
     global _bot_user_id
-    if not settings.slack_bot_token:
+    if not get_settings().slack_bot_token:
         return
     try:
         auth = get_slack_client().auth_test()
@@ -84,7 +84,7 @@ def is_duplicate_event(event_id: str | None) -> bool:
             f"slack:dedup:{event_id}",
             "1",
             nx=True,
-            ex=settings.slack_event_dedup_ttl_seconds,
+            ex=get_settings().slack_event_dedup_ttl_seconds,
         )
         return not was_set
     except Exception as e:
@@ -94,23 +94,22 @@ def is_duplicate_event(event_id: str | None) -> bool:
 
 # Escalation mention mapping
 
-def _load_escalation_mentions() -> dict[str, str]:
-    if not settings.escalation_mentions_json:
+@lru_cache(maxsize=4)
+def _parse_escalation_mentions(raw: str) -> dict[str, str]:
+    if not raw:
         return {}
     try:
-        parsed = json.loads(settings.escalation_mentions_json)
+        parsed = json.loads(raw)
         return {str(k): str(v) for k, v in parsed.items()}
     except (json.JSONDecodeError, AttributeError) as e:
         logger.warning("Invalid ESCALATION_MENTIONS_JSON, ignoring: %s", e)
         return {}
 
 
-_ESCALATION_MENTIONS = _load_escalation_mentions()
-
-
 def resolve_mention(team_tag: str) -> str:
     """Map '@hr-team' to a real Slack mention if configured, else pass through."""
-    return _ESCALATION_MENTIONS.get(team_tag, team_tag)
+    mentions = _parse_escalation_mentions(get_settings().escalation_mentions_json)
+    return mentions.get(team_tag, team_tag)
 
 
 # Formatting
@@ -137,7 +136,7 @@ def format_citations(citations: list[dict[str, Any]]) -> str:
 def format_answer(result: dict[str, Any]) -> str:
     """Build the Slack mrkdwn message body for a generate or escalate result."""
     if result.get("action") == "escalate":
-        escalate_to = resolve_mention(result.get("escalate_to") or "@support-team")
+        escalate_to = resolve_mention(result.get("escalate_to") or get_settings().escalation_default_tag)
         return f"{result.get('answer', '')}\n\ncc {escalate_to}"
 
     answer = result.get("answer", "").strip()
@@ -149,10 +148,10 @@ def format_answer(result: dict[str, Any]) -> str:
 
 def split_for_slack(text: str) -> tuple[str, str | None]:
     """
-    Enforce the 2500-char trim point from the design doc. Returns
+    Trim at slack_answer_char_limit. Returns
     (head, overflow). overflow is None when no split was needed.
     """
-    limit = settings.slack_answer_char_limit
+    limit = get_settings().slack_answer_char_limit
     if len(text) <= limit:
         return text, None
     cut = text.rfind("\n", 0, limit - 40)
@@ -234,7 +233,7 @@ def process_slack_event(event: dict[str, Any], bot_user_id: str | None = None) -
         result = {
             "action": "escalate",
             "answer": "Something went wrong answering this one.",
-            "escalate_to": "@support-team",
+            "escalate_to": get_settings().escalation_default_tag,
             "citations": [],
         }
 
@@ -249,10 +248,7 @@ def process_slack_event(event: dict[str, Any], bot_user_id: str | None = None) -
         logger.exception("Failed to update/post final Slack message: %s", e)
 
 
-# NOTE (documented scope decision, not an oversight):
-# The design doc calls for throttled chat.update calls every ~1-1.5s to
-# give a token-streaming feel. That requires generate_node in graph.py to
-# become a streaming generator (LangGraph custom stream mode) instead of
-# returning a single dict update, which is a graph-shape change, not a
-# Slack-layer one. Implemented here: single placeholder -> single final
-# update. Tracked as Phase 4b in IMPLEMENTATION_STATUS.md.
+# Token streaming (throttled chat.update every ~1-1.5s) is out of scope for
+# now: it needs generate_node to stream through LangGraph's custom stream mode.
+# Current behavior is one placeholder, then one final update.
+# See docs/HLD.md, "Known gaps".
