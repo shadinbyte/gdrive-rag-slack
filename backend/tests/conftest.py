@@ -1,7 +1,7 @@
 """Shared pytest fixtures.
 
-Sets required env vars before any app module is imported, since
-app.config.get_settings() is evaluated at import time in several modules.
+Env vars are set before any app module is imported. Settings are read at call
+time everywhere, so a test can override one with monkeypatch.setenv.
 """
 
 import os
@@ -12,13 +12,16 @@ os.environ.setdefault("OPENROUTER_API_KEY", "test-key")
 os.environ.setdefault("SLACK_SIGNING_SECRET", "test-secret")
 os.environ.setdefault("SLACK_BOT_TOKEN", "xoxb-test")
 os.environ.setdefault("GOOGLE_SERVICE_ACCOUNT_JSON", "/tmp/does-not-exist.json")
-os.environ.setdefault("REDIS_URL", "redis://localhost:6379")
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6379")
 
 
 @pytest.fixture(autouse=True)
-def _clear_settings_cache():
-    """get_settings() is lru_cache'd; clear it between tests that tweak env vars."""
+def _clear_cached_singletons():
     from app.config import get_settings
+    from app.modules.chat.graph import _llm_client
+
     get_settings.cache_clear()
+    _llm_client.cache_clear()
     yield
     get_settings.cache_clear()
+    _llm_client.cache_clear()
