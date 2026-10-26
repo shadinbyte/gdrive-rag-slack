@@ -1,10 +1,26 @@
-.venv/
+# Python-generated files
 __pycache__/
-*.pyc
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+.sh
+.ps1
+
+# Local runtime files
+.env
+*.db
+*.db-wal
+*.db-shm
+out/
+
+# Tool caches
 .mypy_cache/
 .ruff_cache/
 .pytest_cache/
-.env
-*.sh
-*ps1
-service-account.json
+.import_linter_cache/
+.coverage
